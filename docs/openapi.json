@@ -1,0 +1,341 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Event Ticketing API",
+    "version": "1.0.0",
+    "description": "REST API for attendee accounts, event publishing, ticket bookings, waitlists, event-scoped staff and signed ticket check-in. Bookings and cancellations use MongoDB transactions. Booking prices are integer minor currency units (such as kobo or cents)."
+  },
+  "servers": [
+    { "url": "http://localhost:3000/api", "description": "Local API routes" }
+  ],
+  "tags": [
+    { "name": "Authentication" },
+    { "name": "Events" },
+    { "name": "Bookings" },
+    { "name": "Waitlist" },
+    { "name": "Event staff" },
+    { "name": "Health" }
+  ],
+  "components": {
+    "securitySchemes": {
+      "BearerAuth": { "type": "http", "scheme": "bearer", "bearerFormat": "JWT" }
+    },
+    "schemas": {
+      "Error": {
+        "type": "object",
+        "required": ["success", "error"],
+        "properties": {
+          "success": { "type": "boolean", "enum": [false] },
+          "error": {
+            "type": "object",
+            "required": ["message"],
+            "properties": {
+              "message": { "type": "string" },
+              "details": { "type": "array", "items": { "type": "string" } }
+            }
+          }
+        }
+      },
+      "User": {
+        "type": "object",
+        "required": ["id", "name", "email", "role"],
+        "properties": {
+          "id": { "$ref": "#/components/schemas/ObjectId" },
+          "name": { "type": "string" },
+          "email": { "type": "string", "format": "email" },
+          "role": { "type": "string", "enum": ["attendee", "organizer"] }
+        }
+      },
+      "ObjectId": { "type": "string", "pattern": "^[0-9a-fA-F]{24}$", "example": "507f1f77bcf86cd799439011" },
+      "EventInput": {
+        "type": "object",
+        "required": ["title", "venue", "city", "startAt", "endAt"],
+        "properties": {
+          "title": { "type": "string", "minLength": 3, "maxLength": 160 },
+          "description": { "type": "string", "maxLength": 5000, "default": "" },
+          "venue": { "type": "string", "minLength": 2, "maxLength": 200 },
+          "city": { "type": "string", "minLength": 2, "maxLength": 100 },
+          "startAt": { "type": "string", "format": "date-time" },
+          "endAt": { "type": "string", "format": "date-time", "description": "Must be later than startAt." }
+        }
+      },
+      "Event": {
+        "allOf": [
+          { "$ref": "#/components/schemas/EventInput" },
+          {
+            "type": "object",
+            "required": ["_id", "organizer", "isPublished"],
+            "properties": {
+              "_id": { "$ref": "#/components/schemas/ObjectId" },
+              "organizer": { "$ref": "#/components/schemas/ObjectId" },
+              "isPublished": { "type": "boolean" },
+              "createdAt": { "type": "string", "format": "date-time" },
+              "updatedAt": { "type": "string", "format": "date-time" }
+            }
+          }
+        ]
+      },
+      "TicketTierInput": {
+        "type": "object",
+        "required": ["name", "priceCents", "quantity"],
+        "properties": {
+          "name": { "type": "string", "minLength": 2, "maxLength": 80 },
+          "priceCents": { "type": "integer", "minimum": 0 },
+          "quantity": { "type": "integer", "minimum": 1, "maximum": 100000 }
+        }
+      },
+      "TicketTier": {
+        "allOf": [
+          { "$ref": "#/components/schemas/TicketTierInput" },
+          {
+            "type": "object",
+            "required": ["_id", "event", "sold"],
+            "properties": {
+              "_id": { "$ref": "#/components/schemas/ObjectId" },
+              "event": { "$ref": "#/components/schemas/ObjectId" },
+              "sold": { "type": "integer", "minimum": 0 },
+              "available": { "type": "integer", "minimum": 0, "readOnly": true }
+            }
+          }
+        ]
+      },
+      "BookingInput": {
+        "type": "object",
+        "required": ["eventId", "tierId", "quantity"],
+        "properties": {
+          "eventId": { "$ref": "#/components/schemas/ObjectId" },
+          "tierId": { "$ref": "#/components/schemas/ObjectId" },
+          "quantity": { "type": "integer", "minimum": 1, "maximum": 10 }
+        }
+      },
+      "Booking": {
+        "type": "object",
+        "required": ["_id", "event", "tier", "attendee", "quantity", "unitPriceCents", "totalPriceCents", "status"],
+        "properties": {
+          "_id": { "$ref": "#/components/schemas/ObjectId" },
+          "event": { "$ref": "#/components/schemas/ObjectId" },
+          "tier": { "$ref": "#/components/schemas/ObjectId" },
+          "attendee": { "$ref": "#/components/schemas/ObjectId" },
+          "quantity": { "type": "integer", "minimum": 1 },
+          "unitPriceCents": { "type": "integer", "minimum": 0 },
+          "totalPriceCents": { "type": "integer", "minimum": 0 },
+          "status": { "type": "string", "enum": ["confirmed", "cancelled"] },
+          "checkedInAt": { "type": "string", "format": "date-time", "nullable": true },
+          "createdAt": { "type": "string", "format": "date-time" },
+          "updatedAt": { "type": "string", "format": "date-time" }
+        }
+      },
+      "WaitlistInput": {
+        "type": "object",
+        "required": ["eventId", "tierId", "quantity"],
+        "properties": {
+          "eventId": { "$ref": "#/components/schemas/ObjectId" },
+          "tierId": { "$ref": "#/components/schemas/ObjectId" },
+          "quantity": { "type": "integer", "minimum": 1, "maximum": 10 }
+        }
+      },
+      "WaitlistEntry": {
+        "type": "object",
+        "required": ["_id", "event", "tier", "attendee", "quantity", "status"],
+        "properties": {
+          "_id": { "$ref": "#/components/schemas/ObjectId" },
+          "event": { "$ref": "#/components/schemas/ObjectId" },
+          "tier": { "$ref": "#/components/schemas/ObjectId" },
+          "attendee": { "$ref": "#/components/schemas/ObjectId" },
+          "quantity": { "type": "integer", "minimum": 1 },
+          "status": { "type": "string", "enum": ["waiting", "fulfilled", "cancelled"] }
+        }
+      },
+      "Success": {
+        "type": "object",
+        "required": ["success", "data"],
+        "properties": {
+          "success": { "type": "boolean", "enum": [true] },
+          "data": { "type": "object", "additionalProperties": true }
+        }
+      },
+      "UserTokenResponse": {
+        "type": "object",
+        "required": ["success", "data"],
+        "properties": {
+          "success": { "type": "boolean", "enum": [true] },
+          "data": { "type": "object", "required": ["user", "token"], "properties": { "user": { "$ref": "#/components/schemas/User" }, "token": { "type": "string", "description": "Bearer access token." } } }
+        }
+      },
+      "BookingResponse": {
+        "type": "object",
+        "required": ["success", "data"],
+        "properties": {
+          "success": { "type": "boolean", "enum": [true] },
+          "data": { "type": "object", "required": ["booking", "ticketToken"], "properties": { "booking": { "$ref": "#/components/schemas/Booking" }, "ticketToken": { "type": "string", "description": "Signed ticket token for the booking." } } }
+        }
+      },
+      "CancellationResponse": {
+        "type": "object",
+        "required": ["success", "data"],
+        "properties": {
+          "success": { "type": "boolean", "enum": [true] },
+          "data": { "type": "object", "required": ["booking"], "properties": { "booking": { "$ref": "#/components/schemas/Booking" } } }
+        }
+      },
+      "CheckInResponse": {
+        "type": "object",
+        "required": ["success", "data"],
+        "properties": {
+          "success": { "type": "boolean", "enum": [true] },
+          "data": { "type": "object", "required": ["checkedIn", "bookingId", "eventId", "checkedInAt"], "properties": { "checkedIn": { "type": "boolean", "enum": [true] }, "bookingId": { "$ref": "#/components/schemas/ObjectId" }, "eventId": { "$ref": "#/components/schemas/ObjectId" }, "checkedInAt": { "type": "string", "format": "date-time" } } }
+        }
+      }
+    },
+    "parameters": {
+      "EventId": { "name": "eventId", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/ObjectId" } },
+      "BookingId": { "name": "bookingId", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/ObjectId" } },
+      "EntryId": { "name": "entryId", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/ObjectId" } },
+      "UserId": { "name": "userId", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/ObjectId" } },
+      "IdempotencyKey": {
+        "name": "Idempotency-Key",
+        "in": "header",
+        "required": false,
+        "description": "Optional key scoped to the authenticated attendee. Use the same key only for retries of the same eventId, tierId and quantity. Keys must be 8–128 ASCII letters, digits, dots, underscores, tildes or hyphens. A matching retry replays the original 201 response; reusing a key with another payload returns 409. Requests without this header retain the legacy non-idempotent behavior.",
+        "schema": { "type": "string", "minLength": 8, "maxLength": 128, "pattern": "^[A-Za-z0-9._~-]{8,128}$", "example": "order-2027-001" }
+      }
+    },
+    "responses": {
+      "BadRequest": { "description": "Invalid input or malformed resource ID.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+      "Unauthorized": { "description": "Missing, invalid or expired authentication or ticket token.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+      "Forbidden": { "description": "The authenticated role or event assignment does not allow this operation.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+      "NotFound": { "description": "The requested resource was not found or is not visible to this caller.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+      "Conflict": { "description": "Inventory, state or uniqueness conflict.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+    }
+  },
+  "paths": {
+    "/health": {
+      "servers": [{ "url": "http://localhost:3000", "description": "Service root" }],
+      "get": {
+        "tags": ["Health"],
+        "summary": "Check service health",
+        "responses": {
+          "200": {
+            "description": "API process is responding.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Success" },
+                "example": { "success": true, "data": { "status": "ok", "service": "event-ticketing-api" } }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/auth/register": {
+      "post": {
+        "tags": ["Authentication"],
+        "summary": "Register an attendee",
+        "description": "Public registration always creates an attendee; organizer accounts are provisioned separately.",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["name", "email", "password"], "properties": { "name": { "type": "string", "minLength": 2, "maxLength": 100 }, "email": { "type": "string", "format": "email" }, "password": { "type": "string", "minLength": 10, "maxLength": 72, "description": "Must include lowercase, uppercase and numeric characters." } } } } } },
+        "responses": {
+          "201": { "description": "Attendee created and access token returned.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/UserTokenResponse" } } } },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "409": { "description": "Email is already registered.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
+    "/auth/login": {
+      "post": {
+        "tags": ["Authentication"], "summary": "Log in", "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["email", "password"], "properties": { "email": { "type": "string", "format": "email" }, "password": { "type": "string", "minLength": 1, "maxLength": 72 } } } } } },
+        "responses": { "200": { "description": "Access token and account profile.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/UserTokenResponse" } } } }, "400": { "$ref": "#/components/responses/BadRequest" }, "401": { "$ref": "#/components/responses/Unauthorized" } }
+      }
+    },
+    "/auth/me": {
+      "get": { "tags": ["Authentication"], "security": [{ "BearerAuth": [] }], "summary": "Get current account", "responses": { "200": { "description": "Current profile.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Success" } } } }, "401": { "$ref": "#/components/responses/Unauthorized" } } }
+    },
+    "/events": {
+      "get": {
+        "tags": ["Events"], "summary": "Search published events",
+        "parameters": [
+          { "in": "query", "name": "q", "schema": { "type": "string", "minLength": 1, "maxLength": 100 }, "description": "Literal case-insensitive search across title, description and venue." },
+          { "in": "query", "name": "city", "schema": { "type": "string" } },
+          { "in": "query", "name": "from", "schema": { "type": "string", "format": "date-time" } },
+          { "in": "query", "name": "to", "schema": { "type": "string", "format": "date-time" } },
+          { "in": "query", "name": "maxPriceCents", "schema": { "type": "integer", "minimum": 0 } },
+          { "in": "query", "name": "sort", "schema": { "type": "string", "enum": ["soonest", "latest"], "default": "soonest" } },
+          { "in": "query", "name": "page", "schema": { "type": "integer", "minimum": 1, "maximum": 100 } },
+          { "in": "query", "name": "limit", "schema": { "type": "integer", "minimum": 1, "maximum": 100, "default": 20 } }
+        ],
+        "responses": { "200": { "description": "Matching events and pagination metadata.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Success" } } } }, "400": { "$ref": "#/components/responses/BadRequest" } }
+      },
+      "post": {
+        "tags": ["Events"], "security": [{ "BearerAuth": [] }], "summary": "Create an unpublished event (organizer)", "description": "Requires the organizer role.",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/EventInput" } } } },
+        "responses": { "201": { "description": "Event created.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Success" } } } }, "400": { "$ref": "#/components/responses/BadRequest" }, "401": { "$ref": "#/components/responses/Unauthorized" }, "403": { "$ref": "#/components/responses/Forbidden" } }
+      }
+    },
+    "/events/mine": {
+      "get": { "tags": ["Events"], "security": [{ "BearerAuth": [] }], "summary": "List the organizer's events", "responses": { "200": { "description": "Owned events.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Success" } } } }, "401": { "$ref": "#/components/responses/Unauthorized" }, "403": { "$ref": "#/components/responses/Forbidden" } } }
+    },
+    "/events/{eventId}": {
+      "parameters": [{ "$ref": "#/components/parameters/EventId" }],
+      "get": { "tags": ["Events"], "summary": "Get event and ticket tiers", "description": "Published events are public. Unpublished events are visible only to their organizer; invalid tokens are rejected.", "responses": { "200": { "description": "Event details, ticket tiers and owner-only overview.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Success" } } } }, "400": { "$ref": "#/components/responses/BadRequest" }, "401": { "$ref": "#/components/responses/Unauthorized" }, "404": { "$ref": "#/components/responses/NotFound" } } }
+    },
+    "/events/{eventId}/tiers": {
+      "parameters": [{ "$ref": "#/components/parameters/EventId" }],
+      "post": { "tags": ["Events"], "security": [{ "BearerAuth": [] }], "summary": "Add a ticket tier (organizer)", "description": "The event must be owned by the caller and unpublished.", "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TicketTierInput" } } } }, "responses": { "201": { "description": "Ticket tier created.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Success" } } } }, "400": { "$ref": "#/components/responses/BadRequest" }, "401": { "$ref": "#/components/responses/Unauthorized" }, "403": { "$ref": "#/components/responses/Forbidden" }, "404": { "$ref": "#/components/responses/NotFound" }, "409": { "$ref": "#/components/responses/Conflict" } } }
+    },
+    "/events/{eventId}/publish": {
+      "parameters": [{ "$ref": "#/components/parameters/EventId" }],
+      "post": { "tags": ["Events"], "security": [{ "BearerAuth": [] }], "summary": "Publish an event (organizer)", "responses": { "200": { "description": "Event published.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Success" } } } }, "400": { "$ref": "#/components/responses/BadRequest" }, "401": { "$ref": "#/components/responses/Unauthorized" }, "403": { "$ref": "#/components/responses/Forbidden" }, "404": { "$ref": "#/components/responses/NotFound" } } }
+    },
+    "/events/{eventId}/unpublish": {
+      "parameters": [{ "$ref": "#/components/parameters/EventId" }],
+      "post": { "tags": ["Events"], "security": [{ "BearerAuth": [] }], "summary": "Unpublish an event (organizer)", "responses": { "200": { "description": "Event unpublished.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Success" } } } }, "401": { "$ref": "#/components/responses/Unauthorized" }, "403": { "$ref": "#/components/responses/Forbidden" }, "404": { "$ref": "#/components/responses/NotFound" } } }
+    },
+    "/events/{eventId}/waitlist": {
+      "parameters": [{ "$ref": "#/components/parameters/EventId" }],
+      "get": { "tags": ["Events"], "security": [{ "BearerAuth": [] }], "summary": "View the event waitlist (organizer)", "description": "Returns waiting entries ordered oldest first. No automatic offers or expiry are implemented.", "responses": { "200": { "description": "Waitlist queue.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Success" } } } }, "401": { "$ref": "#/components/responses/Unauthorized" }, "403": { "$ref": "#/components/responses/Forbidden" }, "404": { "$ref": "#/components/responses/NotFound" } } }
+    },
+    "/events/{eventId}/staff": {
+      "parameters": [{ "$ref": "#/components/parameters/EventId" }],
+      "get": { "tags": ["Event staff"], "security": [{ "BearerAuth": [] }], "summary": "List event check-in staff (organizer)", "responses": { "200": { "description": "Assigned attendees.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Success" } } } }, "401": { "$ref": "#/components/responses/Unauthorized" }, "403": { "$ref": "#/components/responses/Forbidden" }, "404": { "$ref": "#/components/responses/NotFound" } } },
+      "post": { "tags": ["Event staff"], "security": [{ "BearerAuth": [] }], "summary": "Assign an attendee to event check-in (organizer)", "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["email"], "properties": { "email": { "type": "string", "format": "email" } } } } } }, "responses": { "201": { "description": "Staff assignment created or refreshed.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Success" } } } }, "400": { "$ref": "#/components/responses/BadRequest" }, "401": { "$ref": "#/components/responses/Unauthorized" }, "403": { "$ref": "#/components/responses/Forbidden" }, "404": { "$ref": "#/components/responses/NotFound" } } }
+    },
+    "/events/{eventId}/staff/{userId}": {
+      "parameters": [{ "$ref": "#/components/parameters/EventId" }, { "$ref": "#/components/parameters/UserId" }],
+      "delete": { "tags": ["Event staff"], "security": [{ "BearerAuth": [] }], "summary": "Remove event check-in staff (organizer)", "responses": { "200": { "description": "Assignment removed.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Success" } } } }, "400": { "$ref": "#/components/responses/BadRequest" }, "401": { "$ref": "#/components/responses/Unauthorized" }, "403": { "$ref": "#/components/responses/Forbidden" }, "404": { "$ref": "#/components/responses/NotFound" } } }
+    },
+    "/bookings": {
+      "post": {
+        "tags": ["Bookings"], "security": [{ "BearerAuth": [] }], "summary": "Book tickets (attendee)", "description": "Requires attendee role. Inventory, booking and optional idempotency record are committed in one MongoDB transaction. A successful booking is immediately confirmed; no payment is collected.",
+        "parameters": [{ "$ref": "#/components/parameters/IdempotencyKey" }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/BookingInput" }, "example": { "eventId": "507f1f77bcf86cd799439011", "tierId": "507f1f77bcf86cd799439012", "quantity": 2 } } } },
+        "responses": {
+          "201": { "description": "Booking confirmed and signed ticket token returned. Matching idempotent retries replay the original response.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/BookingResponse" } } } },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "description": "Insufficient ticket inventory, ended/unavailable event, or Idempotency-Key reused with a different payload.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
+    "/bookings/mine": {
+      "get": { "tags": ["Bookings"], "security": [{ "BearerAuth": [] }], "summary": "List the attendee's bookings", "responses": { "200": { "description": "Booking history.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Success" } } } }, "401": { "$ref": "#/components/responses/Unauthorized" }, "403": { "$ref": "#/components/responses/Forbidden" } } }
+    },
+    "/bookings/{bookingId}/cancel": {
+      "parameters": [{ "$ref": "#/components/parameters/BookingId" }],
+      "post": { "tags": ["Bookings"], "security": [{ "BearerAuth": [] }], "summary": "Cancel an attendee booking", "description": "Only the owner may cancel a confirmed booking that has not been checked in. Status change and inventory restoration are transactional.", "responses": { "200": { "description": "Booking cancelled and inventory restored.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CancellationResponse" } } } }, "400": { "$ref": "#/components/responses/BadRequest" }, "401": { "$ref": "#/components/responses/Unauthorized" }, "403": { "$ref": "#/components/responses/Forbidden" }, "404": { "$ref": "#/components/responses/NotFound" }, "409": { "$ref": "#/components/responses/Conflict" } } }
+    },
+    "/bookings/check-in": {
+      "post": { "tags": ["Bookings"], "security": [{ "BearerAuth": [] }], "summary": "Check in a ticket (organizer or assigned event staff)", "description": "The caller must own the event or have check-in staff assignment for that event. A confirmed booking is redeemed once using an atomic update.", "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["ticketToken"], "properties": { "ticketToken": { "type": "string", "minLength": 20, "maxLength": 4096 } } } } } }, "responses": { "200": { "description": "Ticket checked in.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CheckInResponse" } } } }, "400": { "$ref": "#/components/responses/BadRequest" }, "401": { "$ref": "#/components/responses/Unauthorized" }, "403": { "$ref": "#/components/responses/Forbidden" }, "404": { "$ref": "#/components/responses/NotFound" }, "409": { "$ref": "#/components/responses/Conflict" } } }
+    },
+    "/waitlist": {
+      "post": { "tags": ["Waitlist"], "security": [{ "BearerAuth": [] }], "summary": "Join a sold-out ticket tier waitlist (attendee)", "description": "Entries are queued for organizer review; offers and expiry are not implemented.", "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/WaitlistInput" } } } }, "responses": { "201": { "description": "Waitlist entry created.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Success" } } } }, "400": { "$ref": "#/components/responses/BadRequest" }, "401": { "$ref": "#/components/responses/Unauthorized" }, "403": { "$ref": "#/components/responses/Forbidden" }, "404": { "$ref": "#/components/responses/NotFound" }, "409": { "$ref": "#/components/responses/Conflict" } } }
+    },
+    "/waitlist/mine": {
+      "get": { "tags": ["Waitlist"], "security": [{ "BearerAuth": [] }], "summary": "List the attendee's waitlist entries", "responses": { "200": { "description": "Own waitlist entries.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Success" } } } }, "401": { "$ref": "#/components/responses/Unauthorized" }, "403": { "$ref": "#/components/responses/Forbidden" } } }
+    },
+    "/waitlist/{entryId}": {
+      "parameters": [{ "$ref": "#/components/parameters/EntryId" }],
+      "delete": { "tags": ["Waitlist"], "security": [{ "BearerAuth": [] }], "summary": "Leave own active waitlist entry", "responses": { "200": { "description": "Entry cancelled.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Success" } } } }, "400": { "$ref": "#/components/responses/BadRequest" }, "401": { "$ref": "#/components/responses/Unauthorized" }, "403": { "$ref": "#/components/responses/Forbidden" }, "404": { "$ref": "#/components/responses/NotFound" } } }
+    }
+  }
+}

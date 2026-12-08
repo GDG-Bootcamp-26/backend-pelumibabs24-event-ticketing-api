@@ -1,0 +1,33 @@
+{
+  "name": "backend-pelumibabs24-event-ticketing-api",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "A RESTful event ticketing API built with Node.js, Express and MongoDB.",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "test": "node --test",
+    "validate:openapi": "node scripts/validateOpenApi.js",
+    "provision:organizer": "node scripts/provisionOrganizer.js"
+  },
+  "dependencies": {
+    "bcryptjs": "^3.0.2",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.7",
+    "express": "^5.1.0",
+    "express-rate-limit": "^8.1.0",
+    "helmet": "^8.1.0",
+    "jsonwebtoken": "^9.0.2",
+    "mongoose": "^8.19.1",
+    "swagger-ui-express": "^5.0.1"
+  },
+  "devDependencies": {
+    "@apidevtools/swagger-parser": "^13.1.0",
+    "mongodb-memory-server": "^12.0.0",
+    "supertest": "^7.1.4"
+  }
+}
